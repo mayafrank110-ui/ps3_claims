@@ -23,16 +23,18 @@ weight = df["Exposure"].values
 df["PurePremium"] = df["ClaimAmountCut"] / df["Exposure"]
 y = df["PurePremium"]
 # TODO: Why do you think, we divide by exposure here to arrive at our outcome variable?
-
+# this puts policies of different durations on the same scale, e.g., $300 in claims over
+# half a year gives 300/0.5 = 600$ per year.
 
 # TODO: use your create_sample_split function here
-# df = create_sample_split(...)
+df = create_sample_split(df, "IDpol", training_frac=0.8)
 train = np.where(df["sample"] == "train")
 test = np.where(df["sample"] == "test")
 df_train = df.iloc[train].copy()
 df_test = df.iloc[test].copy()
 
-categoricals = ["VehBrand", "VehGas", "Region", "Area", "DrivAge", "VehAge", "VehPower"]
+categoricals = ["VehBrand", "VehGas", "Region",
+                "Area", "DrivAge", "VehAge", "VehPower"]
 
 predictors = categoricals + ["BonusMalus", "Density"]
 glm_categorizer = Categorizer(columns=categoricals)
@@ -43,7 +45,8 @@ y_train_t, y_test_t = y.iloc[train], y.iloc[test]
 w_train_t, w_test_t = weight[train], weight[test]
 
 TweedieDist = TweedieDistribution(1.5)
-t_glm1 = GeneralizedLinearRegressor(family=TweedieDist, l1_ratio=1, fit_intercept=True)
+t_glm1 = GeneralizedLinearRegressor(
+    family=TweedieDist, l1_ratio=1, fit_intercept=True)
 t_glm1.fit(X_train_t, y_train_t, sample_weight=w_train_t)
 
 
@@ -57,14 +60,16 @@ df_train["pp_t_glm1"] = t_glm1.predict(X_train_t)
 
 print(
     "training loss t_glm1:  {}".format(
-        TweedieDist.deviance(y_train_t, df_train["pp_t_glm1"], sample_weight=w_train_t)
+        TweedieDist.deviance(
+            y_train_t, df_train["pp_t_glm1"], sample_weight=w_train_t)
         / np.sum(w_train_t)
     )
 )
 
 print(
     "testing loss t_glm1:  {}".format(
-        TweedieDist.deviance(y_test_t, df_test["pp_t_glm1"], sample_weight=w_test_t)
+        TweedieDist.deviance(
+            y_test_t, df_test["pp_t_glm1"], sample_weight=w_test_t)
         / np.sum(w_test_t)
     )
 )
@@ -77,10 +82,10 @@ print(
 )
 # %%
 # TODO: Let's add splines for BonusMalus and Density and use a Pipeline.
-# Steps: 
-# 1. Define a Pipeline which chains a StandardScaler and SplineTransformer. 
-#    Choose knots="quantile" for the SplineTransformer and make sure, we 
-#    are only including one intercept in the final GLM. 
+# Steps:
+# 1. Define a Pipeline which chains a StandardScaler and SplineTransformer.
+#    Choose knots="quantile" for the SplineTransformer and make sure, we
+#    are only including one intercept in the final GLM.
 # 2. Put the transforms together into a ColumnTransformer. Here we use OneHotEncoder for the categoricals.
 # 3. Chain the transforms together with the GLM in a Pipeline.
 
@@ -88,13 +93,33 @@ print(
 numeric_cols = ["BonusMalus", "Density"]
 preprocessor = ColumnTransformer(
     transformers=[
-        # TODO: Add numeric transforms here
+        (
+            "num",
+            Pipeline(
+                steps=[
+                    ("scale", StandardScaler()),
+                    ("spline", SplineTransformer(
+                        knots="quantile", include_bias=False)),
+                ]
+            ),
+            numeric_cols,
+        ),
         ("cat", OneHotEncoder(sparse_output=False, drop="first"), categoricals),
     ]
 )
 preprocessor.set_output(transform="pandas")
 model_pipeline = Pipeline(
-    # TODO: Define pipeline steps here
+    steps=[
+        ("preprocess", preprocessor),
+        (
+            "estimate",
+            GeneralizedLinearRegressor(
+                family=TweedieDist,
+                l1_ratio=1,
+                fit_intercept=True,
+            ),
+        ),
+    ]
 )
 
 # let's have a look at the pipeline
@@ -119,14 +144,16 @@ df_train["pp_t_glm2"] = model_pipeline.predict(df_train)
 
 print(
     "training loss t_glm2:  {}".format(
-        TweedieDist.deviance(y_train_t, df_train["pp_t_glm2"], sample_weight=w_train_t)
+        TweedieDist.deviance(
+            y_train_t, df_train["pp_t_glm2"], sample_weight=w_train_t)
         / np.sum(w_train_t)
     )
 )
 
 print(
     "testing loss t_glm2:  {}".format(
-        TweedieDist.deviance(y_test_t, df_test["pp_t_glm2"], sample_weight=w_test_t)
+        TweedieDist.deviance(
+            y_test_t, df_test["pp_t_glm2"], sample_weight=w_test_t)
         / np.sum(w_test_t)
     )
 )
@@ -138,40 +165,79 @@ print(
     )
 )
 
+# RESULT:
+# spline model lowered deviance on both sets, but improvement was larger on the training set.
+# How to check for overfitting?
+# The test loss matters most for this comparison. Both models were evaluated on the same held-out
+# policies, and the spline model scored slightly better. The gap between training and test loss
+# widened from 1.06 to 1.22 because training loss improved more. That alone doesn’t establish
+# overfitting. A clearer sign would be training loss going down while test loss goes up.
+# ANOTHER WAY: Use cross-validation within the training set. For each fold, fit the whole
+# pipeline on some of the training rows and score it on the rows held out for that fold.
+# Compare the benchmark and spline models on the same folds. If adding flexibility consistently
+# lowers the fitting loss but raises the validation loss, that’s evidence of overfitting.
+# If you use cross-validation to choose the number of knots, keep the original test set for
+# the final evaluation.
+
 # %%
 # TODO: Let's use a GBM instead as an estimator.
 # Steps
 # 1: Define the modelling pipeline. Tip: This can simply be a LGBMRegressor based on X_train_t from before.
 # 2. Make sure we are choosing the correct objective for our estimator.
 
+model_pipeline = Pipeline(
+    steps=[
+        (
+            "estimate",
+            LGBMRegressor(
+                objective="tweedie",
+                tweedie_variance_power=1.5,
+            ),
+        ),
+    ]
+)
+
 model_pipeline.fit(X_train_t, y_train_t, estimate__sample_weight=w_train_t)
 df_test["pp_t_lgbm"] = model_pipeline.predict(X_test_t)
 df_train["pp_t_lgbm"] = model_pipeline.predict(X_train_t)
 print(
     "training loss t_lgbm:  {}".format(
-        TweedieDist.deviance(y_train_t, df_train["pp_t_lgbm"], sample_weight=w_train_t)
+        TweedieDist.deviance(
+            y_train_t, df_train["pp_t_lgbm"], sample_weight=w_train_t)
         / np.sum(w_train_t)
     )
 )
 
 print(
     "testing loss t_lgbm:  {}".format(
-        TweedieDist.deviance(y_test_t, df_test["pp_t_lgbm"], sample_weight=w_test_t)
+        TweedieDist.deviance(
+            y_test_t, df_test["pp_t_lgbm"], sample_weight=w_test_t)
         / np.sum(w_test_t)
     )
 )
+
+# LightGBM has the best test score so far, improving on the spline GLM by about 0.45 points.
+# Its training score improved by much more, about 8.22 points. That tells you the trees gained
+# much more on the policies they learned from than on held-out policies. The wider gap is a
+# reason to check how much model complexity helps, but the test improvement shows that some of
+# the gain carried over.
 
 # %%
 # TODO: Let's tune the LGBM to reduce overfitting.
 # Steps:
 # 1. Define a `GridSearchCV` object with our lgbm pipeline/estimator. Tip: Parameters for a specific step of the pipeline
-# can be passed by <step_name>__param. 
+# can be passed by <step_name>__param.
 
 # Note: Typically we tune many more parameters and larger grids,
 # but to save compute time here, we focus on getting the learning rate
 # and the number of estimators somewhat aligned -> tune learning_rate and n_estimators
 cv = GridSearchCV(
-
+    estimator=model_pipeline,
+    param_grid={
+        "estimate__learning_rate": [0.03, 0.1],
+        "estimate__n_estimators": [50, 100, 200],
+    },
+    cv=3,
 )
 cv.fit(X_train_t, y_train_t, estimate__sample_weight=w_train_t)
 
@@ -180,14 +246,16 @@ df_train["pp_t_lgbm"] = cv.best_estimator_.predict(X_train_t)
 
 print(
     "training loss t_lgbm:  {}".format(
-        TweedieDist.deviance(y_train_t, df_train["pp_t_lgbm"], sample_weight=w_train_t)
+        TweedieDist.deviance(
+            y_train_t, df_train["pp_t_lgbm"], sample_weight=w_train_t)
         / np.sum(w_train_t)
     )
 )
 
 print(
     "testing loss t_lgbm:  {}".format(
-        TweedieDist.deviance(y_test_t, df_test["pp_t_lgbm"], sample_weight=w_test_t)
+        TweedieDist.deviance(
+            y_test_t, df_test["pp_t_lgbm"], sample_weight=w_test_t)
         / np.sum(w_test_t)
     )
 )
@@ -198,6 +266,105 @@ print(
         np.sum(df["Exposure"].values[test] * df_test["pp_t_lgbm"]),
     )
 )
+
+best_params = cv.best_params_
+
+print("Best LightGBM settings")
+print(f"  Learning rate: {best_params['estimate__learning_rate']}")
+print(f"  Number of trees: {best_params['estimate__n_estimators']}")
+
+# OUTPUT:
+# tuned model fits training data less closely but scores 0.53 points better on held-out policies.
+# that's the pattern we want to see: tuning reduces overfitting and improves generalization.
+# fewer trees are better for this split.
+# The tuned model predicted €8.77 million in total test claims versus €9.78 million observed, an
+# underestimate of about 10.3%. Tweedie deviance scores predictions policy by policy, so a model
+# can improve on that measure while getting the portfolio total further from the observed amount.
+
+# %%
+# Task 6: Optional: Train a LGBM frequency and severity model and compare the fit relative to the other models.
+
+# Step 1: LGBM frequency model
+
+frequency_train = df_train["ClaimNb"] / df_train["Exposure"]
+
+frequency_pipeline = Pipeline(
+    steps=[
+        ("estimate", LGBMRegressor(objective="poisson")),
+    ]
+)
+
+frequency_pipeline.fit(X_train_t, frequency_train,
+                       estimate__sample_weight=w_train_t)
+
+df_test["freq_lgbm"] = frequency_pipeline.predict(X_test_t)
+df_train["freq_lgbm"] = frequency_pipeline.predict(X_train_t)
+
+# Step 2: LGBM severity model
+has_claim = (df_train["ClaimNb"] > 0) & (df_train["ClaimAmountCut"] > 0)
+claim_count = df_train.loc[has_claim, "ClaimNb"]
+severity_train = df_train.loc[has_claim, "ClaimAmountCut"] / claim_count
+
+severity_pipeline = Pipeline(
+    steps=[
+        ("estimate", LGBMRegressor(objective="gamma")),
+    ]
+)
+
+severity_pipeline.fit(
+    X_train_t.loc[has_claim], severity_train, estimate__sample_weight=claim_count)
+
+df_test["sev_lgbm"] = severity_pipeline.predict(X_test_t)
+df_train["sev_lgbm"] = severity_pipeline.predict(X_train_t)
+
+# Step 3: Compare the fit of the frequency and severity models to the other models
+df_train["pp_t_freq_sev"] = df_train["freq_lgbm"] * df_train["sev_lgbm"]
+df_test["pp_t_freq_sev"] = df_test["freq_lgbm"] * df_test["sev_lgbm"]
+
+print(
+    "Training loss (frequency × severity): {:.3f}".format(
+        TweedieDist.deviance(
+            y_train_t, df_train["pp_t_freq_sev"], sample_weight=w_train_t
+        )
+        / np.sum(w_train_t)
+    )
+)
+
+print(
+    "Testing loss (frequency × severity): {:.3f}".format(
+        TweedieDist.deviance(
+            y_test_t, df_test["pp_t_freq_sev"], sample_weight=w_test_t
+        )
+        / np.sum(w_test_t)
+    )
+)
+
+print(
+    "Total test claims (frequency × severity): observed = {:,.2f}, "
+    "predicted = {:,.2f}".format(
+        df_test["ClaimAmountCut"].sum(),
+        (df_test["Exposure"] * df_test["pp_t_freq_sev"]).sum(),
+    )
+)
+
+
+freq_sev_train_loss = TweedieDist.deviance(
+    y_train_t, df_train["pp_t_freq_sev"], sample_weight=w_train_t
+) / w_train_t.sum()
+
+freq_sev_test_loss = TweedieDist.deviance(
+    y_test_t, df_test["pp_t_freq_sev"], sample_weight=w_test_t
+) / w_test_t.sum()
+
+print(f"Frequency × severity training deviance: {freq_sev_train_loss:.3f}")
+print(f"Frequency × severity test deviance: {freq_sev_test_loss:.3f}")
+
+# OUTPUT:
+# frequency × severity model had the lowest test deviance on this split, improving on the
+# tuned direct model by 0.137 points. It also underestimated total test claims by 14.4%,
+# compared with 10.3% for the tuned direct model. So it scored slightly better when comparing
+# predictions policy by policy, while its portfolio total was farther from the observed total.
+
 # %%
 # Let's compare the sorting of the pure premium predictions
 
@@ -223,6 +390,7 @@ for label, y_pred in [
     ("LGBM", df_test["pp_t_lgbm"]),
     ("GLM Benchmark", df_test["pp_t_glm1"]),
     ("GLM Splines", df_test["pp_t_glm2"]),
+    ("LGBM Frequency × Severity", df_test["pp_t_freq_sev"]),
 ]:
     ordered_samples, cum_claims = lorenz_curve(
         df_test["PurePremium"], y_pred, df_test["Exposure"]
