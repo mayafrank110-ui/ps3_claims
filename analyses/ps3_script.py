@@ -10,6 +10,7 @@ from sklearn.metrics import auc
 from sklearn.model_selection import GridSearchCV
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, SplineTransformer, StandardScaler
+from sklearn.base import clone
 
 from ps3.data import create_sample_split, load_transform
 
@@ -417,4 +418,83 @@ ax.set(
 ax.legend(loc="upper left")
 plt.plot()
 
+# %%
+
+###############################################################################################
+########                              PROBLEM SET 4                               #############
+###############################################################################################
+
+# %%
+###############################################################################################
+########                              QUESTION 1                                  #############
+###############################################################################################
+
+# Constrained LGBM Model; Monotonicity
+
+# Step 1: create a plot of average claims per BonusMalus group,
+# make sure to weigh them by exposure.
+bonus_malus_avg = df.groupby("BonusMalus", as_index=False).agg(
+    total_claim_amount=("ClaimAmountCut", "sum"),
+    total_exposure=("Exposure", "sum"),
+)
+
+bonus_malus_avg["claim_cost_per_exposure"] = (
+    bonus_malus_avg["total_claim_amount"] / bonus_malus_avg["total_exposure"]
+)
+
+print(bonus_malus_avg.head())
+
+ax = bonus_malus_avg.plot(
+    x="BonusMalus",
+    y="claim_cost_per_exposure",
+    marker="o",
+    legend=False,
+)
+
+ax.set_xlabel("BonusMalus score")
+ax.set_ylabel("Claim cost per unit of exposure")
+plt.show()
+
+# FINDING:
+# Observed claim costs fluctuate substantially at higher BonusMalus scores.
+# Without a monotonicity constraint, LightGBM could learn local decreases
+# and predict a lower claim cost for a worse BonusMalus score when all other
+# features are held fixed. An increasing constraint allows the prediction to
+# rise or stay the same as the score increases. Contradicting the expected
+# relationship.
+
+# %%
+# Step 2: create a new model pipeline OR estimator called constrained_lgbm.
+# a) introduce monotonicity constraints for the BonusMalus
+assert "BonusMalus" in X_train_t.columns
+
+monotone_constraints = [
+    1 if column == "BonusMalus" else 0
+    for column in X_train_t.columns
+]
+
+cv_constrained = clone(cv).set_params(
+    estimator__estimate__monotone_constraints=monotone_constraints
+)
+
+# Fit the constrained LightGBM using 3-fold CV
+
+cv_constrained.fit(X_train_t, y_train_t, estimate__sample_weight=w_train_t)
+
+print("Best parameters:", cv_constrained.best_params_)
+print("Best CV score:", cv_constrained.best_score_)
+print(cv_constrained.best_estimator_)
+
+# %%
+# Step 3: Cross-validate and predict using the best estimator.
+# Save the predictions in the column pp_t_lgbm_constrained
+constrained_lgbm = cv_constrained.best_estimator_
+
+df_test["pp_t_lgbm_constrained"] = constrained_lgbm.predict(X_test_t)
+df_train["pp_t_lgbm_constrained"] = constrained_lgbm.predict(X_train_t)
+
+# %%
+###############################################################################################
+########                              QUESTION 2                                  #############
+###############################################################################################
 # %%
