@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 from dask_ml.preprocessing import Categorizer
 from glum import GeneralizedLinearRegressor, TweedieDistribution
-from lightgbm import LGBMRegressor
+from lightgbm import LGBMRegressor, plot_metric
 from sklearn.compose import ColumnTransformer
 from sklearn.metrics import auc
 from sklearn.model_selection import GridSearchCV
@@ -497,4 +497,34 @@ df_train["pp_t_lgbm_constrained"] = constrained_lgbm.predict(X_train_t)
 ###############################################################################################
 ########                              QUESTION 2                                  #############
 ###############################################################################################
+# Refit the best constrained LightGBM and record its loss after each tree.
+learning_curve_model = clone(constrained_lgbm.named_steps["estimate"])
+
+learning_curve_model.fit(
+    X_train_t,
+    y_train_t,
+    sample_weight=w_train_t,
+    eval_set=[(X_train_t, y_train_t), (X_test_t, y_test_t)],
+    eval_names=["Train", "Test"],
+    eval_sample_weight=[w_train_t, w_test_t],
+    eval_metric="tweedie",
+)
+
+plot_metric(
+    learning_curve_model,
+    metric="tweedie",
+    title="Constrained LightGBM learning curve",
+    xlabel="Boosting iteration",
+    ylabel="Exposure-weighted Tweedie loss",
+)
+plt.show()
+
+# the curve suggests mild overfitting at 200 trees; training loss keeps falling throughout,
+# whilst test Tweedie loss drops at first, reaches a shallow min around 90-100 trees, and then
+# rises slightly. Beyond this point, extra trees improve the fit on the training data but not the
+# test data. Thus, 200 trees appears to be more than needed for this learning rate.
+# The original cross-validation selected 200 using \(R^2\), while the plot measures exposure-weighted
+# Tweedie loss. To check whether fewer trees are better for this metric, compare tree counts around
+# 100 using cross-validation scored by exposure-weighted Tweedie loss.
+
 # %%
